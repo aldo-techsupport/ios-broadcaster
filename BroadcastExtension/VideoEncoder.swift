@@ -1,23 +1,26 @@
 import Foundation
 import CoreMedia
 import CoreVideo
+import ImageIO
+import ReplayKit
 import VideoToolbox
 
-/// Hardware real-time H.264 VideoToolbox encoder optimized for ReplayKit's 50 MB RAM ceiling & zero-B-frame latency.
+/// Hardware real-time 1080p 60fps H.264 VideoToolbox encoder optimized for ReplayKit's 50 MB RAM ceiling,
+/// zero-B-frame latency, and automatic ReplayKit orientation forwarding for OBS fullscreen.
 final class VideoEncoder {
-    private let encodeQueue = DispatchQueue(label: "com.iphonelink.videoencoder", qos: .userInteractive)
+    private let encodeQueue = DispatchQueue(label: "com.airstream.videoencoder", qos: .userInteractive)
     private var session: VTCompressionSession?
     private var currentWidth: Int = 0
     private var currentHeight: Int = 0
     private var lastAvccSent: Data?
     private var forceNextKeyframe = true
 
-    var maxLongEdge: Int = 1280
-    var bitrateBps: Int = 8_000_000
+    var maxLongEdge: Int = 1920
+    var bitrateBps: Int = 10_000_000
     var targetFps: Int = 60
 
     var onConfig: ((Data, Int, Int) -> Void)?
-    var onFrame: ((Data, Bool) -> Void)?
+    var onFrame: ((Data, Bool, UInt32) -> Void)?
 
     func requestKeyframe() {
         encodeQueue.async { [weak self] in
@@ -30,6 +33,7 @@ final class VideoEncoder {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let duration = CMSampleBufferGetDuration(sampleBuffer)
+        let rotQuarterTurns = extractRotationQuarterTurns(sampleBuffer)
 
         let srcW = CVPixelBufferGetWidth(pixelBuffer)
         let srcH = CVPixelBufferGetHeight(pixelBuffer)
@@ -38,30 +42,39 @@ final class VideoEncoder {
         let (encW, encH) = scaledEvenDimensions(width: srcW, height: srcH, maxLongEdge: maxLongEdge)
 
         encodeQueue.async { [weak self] in
-            guard let self = self else { return }
-            if self.session == nil || self.currentWidth != encW || self.currentHeight != encH {
-                self.configureSession(width: encW, height: encH)
-            }
-            guard let sess = self.session else { return }
-
-            var frameProps: CFDictionary?
-            if self.forceNextKeyframe {
-                self.forceNextKeyframe = false
-                frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue!] as CFDictionary
-            }
-
-            _ = VTCompressionSessionEncodeFrame(
-                sess,
-                imageBuffer: pixelBuffer,
-                presentationTimeStamp: pts,
-                duration: duration,
-                frameProperties: frameProps,
-                infoFlagsOut: nil,
-                outputHandler: { [weak self] status, _, encodedSample in
-                    guard status == noErr, let encodedSample = encodedSample, let self = self else { return }
-                    self.handleEncodedSample(encodedSample, width: encW, height: encH)
+            autoreleasepool {
+                guard let self = self else { return }
+                if self.session == nil || self.currentWidth != encW || self.currentHeight != encH {
+                    self.configureSession(width: encW, height: encH)
                 }
-            )
+                guard let sess = self.session else { return }
+
+                var frameProps: CFDictionary?
+                if self.forceNextKeyframe {
+                    self.forceNextKeyframe = false
+                    frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue!] as CFDictionary
+                }
+
+                _ = VTCompressionSessionEncodeFrame(
+                    sess,
+                    imageBuffer: pixelBuffer,
+                    presentationTimeStamp: pts,
+                    duration: duration,
+                    frameProperties: frameProps,
+                    infoFlagsOut: nil,
+                    outputHandler: { [weak self] status, _, encodedSample in
+                        autoreleasepool {
+                            guard status == noErr, let encodedSample = encodedSample, let self = self else { return }
+                            self.handleEncodedSample(
+                                encodedSample,
+                                width: encW,
+                                height: encH,
+                                rotationQuarterTurns: rotQuarterTurns
+                            )
+                        }
+                    }
+                )
+            }
         }
     }
 
@@ -74,6 +87,29 @@ final class VideoEncoder {
             currentWidth = 0
             currentHeight = 0
             lastAvccSent = nil
+        }
+    }
+
+    private func extractRotationQuarterTurns(_ sampleBuffer: CMSampleBuffer) -> UInt32 {
+        guard let num = CMGetAttachment(
+            sampleBuffer,
+            key: RPVideoSampleOrientationKey as CFString,
+            attachmentModeOut: nil
+        ) as? NSNumber,
+              let orientation = CGImagePropertyOrientation(rawValue: num.uint32Value) else {
+            return 0
+        }
+        switch orientation {
+        case .up, .upMirrored:
+            return 0
+        case .right, .rightMirrored:
+            return 1 // 90 deg CW
+        case .down, .downMirrored:
+            return 2 // 180 deg
+        case .left, .leftMirrored:
+            return 3 // 270 deg CW (90 deg CCW)
+        @unknown default:
+            return 0
         }
     }
 
@@ -112,7 +148,7 @@ final class VideoEncoder {
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: targetFps))
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 1.0))
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: bitrateBps))
-        let byteLimitPerSec = max(500_000, (bitrateBps / 8) * 13 / 10)
+        let byteLimitPerSec = max(600_000, (bitrateBps / 8) * 13 / 10)
         let limits: [NSNumber] = [NSNumber(value: byteLimitPerSec), NSNumber(value: 1)]
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_DataRateLimits, value: limits as CFArray)
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_H264EntropyMode, value: kVTH264EntropyMode_CABAC)
@@ -125,7 +161,12 @@ final class VideoEncoder {
         forceNextKeyframe = true
     }
 
-    private func handleEncodedSample(_ sampleBuffer: CMSampleBuffer, width: Int, height: Int) {
+    private func handleEncodedSample(
+        _ sampleBuffer: CMSampleBuffer,
+        width: Int,
+        height: Int,
+        rotationQuarterTurns: UInt32
+    ) {
         let isKeyframe = isSampleKeyframe(sampleBuffer)
 
         if isKeyframe, let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
@@ -149,7 +190,7 @@ final class VideoEncoder {
         guard status == kCMBlockBufferNoErr, totalLength > 0, let ptr = dataPointer else { return }
 
         let frameData = Data(bytes: ptr, count: totalLength)
-        onFrame?(frameData, isKeyframe)
+        onFrame?(frameData, isKeyframe, rotationQuarterTurns)
     }
 
     private func isSampleKeyframe(_ sampleBuffer: CMSampleBuffer) -> Bool {
@@ -167,7 +208,6 @@ final class VideoEncoder {
     }
 
     private func extractAvcC(from formatDesc: CMVideoFormatDescription) -> Data? {
-        // Primary path: Apple's pre-built ISO/IEC 14496-15 avcC atom
         if let atoms = CMFormatDescriptionGetExtension(
             formatDesc,
             extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms
@@ -175,7 +215,6 @@ final class VideoEncoder {
             return avcc
         }
 
-        // Fallback path: construct standard avcC from SPS (index 0) & PPS (index 1)
         var spsPtr: UnsafePointer<UInt8>?
         var spsSize: Int = 0
         var ppsPtr: UnsafePointer<UInt8>?
@@ -203,16 +242,16 @@ final class VideoEncoder {
         }
 
         var avcc = Data(capacity: 11 + spsSize + ppsSize)
-        avcc.append(0x01)          // configurationVersion
-        avcc.append(sps[1])        // AVCProfileIndication
-        avcc.append(sps[2])        // profile_compatibility
-        avcc.append(sps[3])        // AVCLevelIndication
-        avcc.append(0xFF)          // lengthSizeMinusOne = 3 (4-byte AVCC NAL lengths)
-        avcc.append(0xE1)          // numOfSequenceParameterSets = 1
+        avcc.append(0x01)
+        avcc.append(sps[1])
+        avcc.append(sps[2])
+        avcc.append(sps[3])
+        avcc.append(0xFF)
+        avcc.append(0xE1)
         avcc.append(UInt8((spsSize >> 8) & 0xFF))
         avcc.append(UInt8(spsSize & 0xFF))
         avcc.append(sps, count: spsSize)
-        avcc.append(0x01)          // numOfPictureParameterSets = 1
+        avcc.append(0x01)
         avcc.append(UInt8((ppsSize >> 8) & 0xFF))
         avcc.append(UInt8(ppsSize & 0xFF))
         avcc.append(pps, count: ppsSize)

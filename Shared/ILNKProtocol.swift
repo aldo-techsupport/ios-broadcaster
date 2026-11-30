@@ -20,6 +20,14 @@ struct ILNKDiscoveredHost: Equatable {
     let host: String
     let port: UInt16
     let source: String
+    let supportsDualChannel: Bool
+
+    init(host: String, port: UInt16, source: String, supportsDualChannel: Bool = false) {
+        self.host = host
+        self.port = port
+        self.source = source
+        self.supportsDualChannel = supportsDualChannel
+    }
 
     var displayAddress: String { "\(host):\(port)" }
 }
@@ -43,6 +51,7 @@ enum ILNKPacketBuilder {
         let trimmed = raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "iphonelink://", with: "")
+            .replacingOccurrences(of: "airstream://", with: "")
             .replacingOccurrences(of: "ilnk://", with: "")
             .replacingOccurrences(of: "rtmp://", with: "")
         guard !trimmed.isEmpty else { return nil }
@@ -50,7 +59,6 @@ enum ILNKPacketBuilder {
         let parts = hostPart.split(separator: ":")
         guard let h = parts.first, !h.isEmpty else { return nil }
         let hostStr = String(h)
-        // Basic IPv4 / hostname validation
         var addr = in_addr()
         let validIPv4 = hostStr.withCString { inet_pton(AF_INET, $0, &addr) == 1 }
         if !validIPv4 && !hostStr.hasSuffix(".local") {
@@ -63,10 +71,10 @@ enum ILNKPacketBuilder {
     }
 }
 
-/// Discovers an active `iPhone Link` PC receiver on the same Wi-Fi/LAN without requiring App Groups.
+/// Discovers an active AirStream PC / iPhone Link receiver on the same Wi-Fi/LAN without requiring App Groups.
 /// Runs UDP broadcast (global + Wi-Fi en0 directed broadcast) and Bonjour `_iphonelink._tcp` in parallel.
 final class ILNKDiscovery {
-    private let queue = DispatchQueue(label: "com.iphonelink.discovery")
+    private let queue = DispatchQueue(label: "com.airstream.discovery")
     private var browser: NWBrowser?
     private var finished = false
     private let lock = NSLock()
@@ -112,7 +120,8 @@ final class ILNKDiscovery {
                     let dict = txt.dictionary
                     if let ip = dict["ip"], !ip.isEmpty {
                         let port = UInt16(dict["port"] ?? "") ?? ILNKConstants.defaultPort
-                        finishOnce(ILNKDiscoveredHost(host: ip, port: port, source: "Bonjour"))
+                        let isV2 = (dict["ver"] == "2") || (dict["app"] == "AirStreamPC")
+                        finishOnce(ILNKDiscoveredHost(host: ip, port: port, source: "Bonjour", supportsDualChannel: isV2))
                         return
                     }
                 }
@@ -182,7 +191,8 @@ final class ILNKDiscovery {
                 if parts.count >= 3 {
                     let ip = String(parts[1])
                     let port = UInt16(parts[2]) ?? ILNKConstants.defaultPort
-                    return ILNKDiscoveredHost(host: ip, port: port, source: "UDP LAN")
+                    let isV2 = (parts.count >= 4 && parts[3] == "v2")
+                    return ILNKDiscoveredHost(host: ip, port: port, source: "UDP LAN", supportsDualChannel: isV2)
                 }
             }
         }
@@ -221,18 +231,40 @@ final class ILNKDiscovery {
 }
 
 /// Low-latency TCP (TCP_NODELAY) client with strict pending-frame backpressure for ReplayKit's 50 MB RAM limit.
+/// Supports dedicated Video (`interactiveVideo`) and Audio (`interactiveVoice`) Wi-Fi QoS channels.
 final class ILNKTcpClient {
-    private let queue = DispatchQueue(label: "com.iphonelink.tcp", qos: .userInteractive)
+    private let queue: DispatchQueue
+    private let serviceClass: NWParameters.ServiceClass
+    private let maxPendingVideo: Int
+    private let maxPendingAudio: Int
+
     private var connection: NWConnection?
     private let stateLock = NSLock()
     private var isReady = false
     private var pendingVideoPackets = 0
     private var pendingAudioPackets = 0
-    private let maxPendingVideo = 6
-    private let maxPendingAudio = 10
 
     var onReady: (() -> Void)?
     var onDisconnect: ((String) -> Void)?
+
+    var isConnectedReady: Bool {
+        stateLock.lock()
+        let v = isReady
+        stateLock.unlock()
+        return v
+    }
+
+    init(
+        label: String = "com.airstream.tcp",
+        serviceClass: NWParameters.ServiceClass = .interactiveVideo,
+        maxPendingVideo: Int = 4,
+        maxPendingAudio: Int = 32
+    ) {
+        self.queue = DispatchQueue(label: label, qos: .userInteractive)
+        self.serviceClass = serviceClass
+        self.maxPendingVideo = maxPendingVideo
+        self.maxPendingAudio = maxPendingAudio
+    }
 
     func connect(host: String, port: UInt16) {
         disconnect()
@@ -241,7 +273,7 @@ final class ILNKTcpClient {
         tcpOpts.enableKeepalive = true
         tcpOpts.keepaliveIdle = 5
         let params = NWParameters(tls: nil, tcp: tcpOpts)
-        params.serviceClass = .interactiveVideo
+        params.serviceClass = serviceClass
 
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
             onDisconnect?("Port tidak valid: \(port)")
@@ -285,10 +317,12 @@ final class ILNKTcpClient {
         }
     }
 
-    func sendHello(deviceName: String, fps: Int = 60) {
-        let json = "{\"device\":\"\(deviceName.replacingOccurrences(of: "\"", with: ""))\",\"app\":\"iPhoneLinkBroadcaster\",\"ver\":1,\"fps\":\(fps)}"
+    func sendHello(deviceName: String, fps: Int = 60, role: String = "combined") {
+        let safeName = deviceName.replacingOccurrences(of: "\"", with: "")
+        let safeRole = role.replacingOccurrences(of: "\"", with: "")
+        let json = "{\"device\":\"\(safeName)\",\"app\":\"AirStream\",\"ver\":2,\"fps\":\(fps),\"role\":\"\(safeRole)\"}"
         let pkt = ILNKPacketBuilder.build(type: ILNKConstants.pktHello, flags: 0, payload: Data(json.utf8))
-        sendRaw(pkt, category: .control)
+        sendRaw(pkt)
     }
 
     func sendVideoConfig(avcc: Data, width: Int, height: Int, isHevc: Bool = false) {
@@ -297,10 +331,10 @@ final class ILNKTcpClient {
         let h = UInt32(max(0, min(32767, height)))
         let flags = hevcBit | (w << 15) | h
         let pkt = ILNKPacketBuilder.build(type: ILNKConstants.pktVideoConfig, flags: flags, payload: avcc)
-        sendRaw(pkt, category: .control)
+        sendRaw(pkt)
     }
 
-    func sendVideoFrame(avccPayload: Data, isKeyframe: Bool) {
+    func sendVideoFrame(avccPayload: Data, isKeyframe: Bool, rotationQuarterTurns: UInt32 = 0) {
         stateLock.lock()
         let ready = isReady
         if !ready {
@@ -316,7 +350,8 @@ final class ILNKTcpClient {
         let conn = connection
         stateLock.unlock()
 
-        let pkt = ILNKPacketBuilder.build(type: ILNKConstants.pktVideoFrame, flags: isKeyframe ? 1 : 0, payload: avccPayload)
+        let flags: UInt32 = (isKeyframe ? 1 : 0) | ((rotationQuarterTurns & 0x03) << 1)
+        let pkt = ILNKPacketBuilder.build(type: ILNKConstants.pktVideoFrame, flags: flags, payload: avccPayload)
         conn?.send(content: pkt, completion: .contentProcessed { [weak self] _ in
             guard let self = self else { return }
             self.stateLock.lock()
@@ -345,11 +380,7 @@ final class ILNKTcpClient {
         })
     }
 
-    private enum SendCategory {
-        case control
-    }
-
-    private func sendRaw(_ data: Data, category: SendCategory) {
+    private func sendRaw(_ data: Data) {
         stateLock.lock()
         let conn = isReady ? connection : nil
         stateLock.unlock()

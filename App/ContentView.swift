@@ -23,7 +23,6 @@ struct BroadcastPickerRepresentable: UIViewRepresentable {
     }
 
     static func resolveEmbeddedExtensionBundleId() -> String? {
-        // Inspect actual PlugIns/*.appex Info.plist so ESign bundle-ID renaming still matches!
         if let plugInsURL = Bundle.main.builtInPlugInsURL,
            let items = try? FileManager.default.contentsOfDirectory(at: plugInsURL, includingPropertiesForKeys: nil) {
             for item in items where item.pathExtension.lowercased() == "appex" {
@@ -42,7 +41,7 @@ struct BroadcastPickerRepresentable: UIViewRepresentable {
 }
 
 final class DiscoveryViewModel: ObservableObject {
-    @Published var statusText: String = "Mencari PC iPhone Link di Wi-Fi/LAN..."
+    @Published var statusText: String = "Mencari AirStream PC di Wi-Fi/LAN..."
     @Published var foundHost: ILNKDiscoveredHost?
     @Published var isSearching: Bool = false
 
@@ -51,16 +50,17 @@ final class DiscoveryViewModel: ObservableObject {
     func scan() {
         isSearching = true
         foundHost = nil
-        statusText = "Mencari PC iPhone Link di Wi-Fi/LAN..."
+        statusText = "Mencari AirStream PC di Wi-Fi/LAN..."
         discovery.discoverFirst(timeout: 3.5) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isSearching = false
                 if let host = result {
                     self.foundHost = host
-                    self.statusText = "PC Siap: \(host.displayAddress) (\(host.source))"
+                    let modeTag = host.supportsDualChannel ? "Dual-Channel Audio" : host.source
+                    self.statusText = "AirStream PC Siap: \(host.displayAddress) (\(modeTag))"
                 } else {
-                    self.statusText = "PC belum terdeteksi — pastikan tab 'Broadcast (Mic)' di PC sudah di-klik Mulai."
+                    self.statusText = "AirStream PC belum terdeteksi — buka AirStream.bat di PC dalam Wi-Fi/LAN yang sama."
                 }
             }
         }
@@ -74,22 +74,27 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [Color(red: 0.04, green: 0.09, blue: 0.16), Color(red: 0.02, green: 0.04, blue: 0.09)],
+                colors: [Color(red: 0.03, green: 0.07, blue: 0.14), Color(red: 0.02, green: 0.03, blue: 0.07)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             .ignoresSafeArea()
 
             ScrollView {
-                VStack(spacing: 20) {
-                    VStack(spacing: 8) {
-                        Image(systemName: "dot.radiowaves.left.and.right")
-                            .font(.system(size: 44, weight: .semibold))
-                            .foregroundColor(Color(red: 0.20, green: 0.83, blue: 0.60))
-                        Text("iPhone Link Broadcaster")
+                VStack(spacing: 18) {
+                    VStack(spacing: 10) {
+                        Image("AppLogo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 74, height: 74)
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .shadow(color: Color.cyan.opacity(0.32), radius: 14, y: 6)
+
+                        Text("AirStream")
                             .font(.title2.bold())
                             .foregroundColor(.white)
-                        Text("Layar + Audio Game via Wi-Fi LAN · Headset HP 0 ms · Open Mic Game Aktif")
+
+                        Text("1080p 60fps OBS Fullscreen · Dual-Channel Audio · Open Mic Game Bebas")
                             .font(.footnote)
                             .foregroundColor(.white.opacity(0.72))
                             .multilineTextAlignment(.center)
@@ -102,7 +107,7 @@ struct ContentView: View {
                             Circle()
                                 .fill(vm.foundHost != nil ? Color.green : (vm.isSearching ? Color.yellow : Color.orange))
                                 .frame(width: 10, height: 10)
-                            Text("Status PC di LAN")
+                            Text("Status AirStream PC")
                                 .font(.subheadline.bold())
                                 .foregroundColor(.white)
                             Spacer()
@@ -114,7 +119,7 @@ struct ContentView: View {
                                 .font(.caption.bold())
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(Color.blue.opacity(0.28))
+                                .background(Color.cyan.opacity(0.22))
                                 .foregroundColor(.cyan)
                                 .cornerRadius(8)
                             }
@@ -123,19 +128,19 @@ struct ContentView: View {
 
                         Text(vm.statusText)
                             .font(.footnote)
-                            .foregroundColor(vm.foundHost != nil ? Color.green : Color.white.opacity(0.82))
+                            .foregroundColor(vm.foundHost != nil ? Color(red: 0.20, green: 0.85, blue: 0.62) : Color.white.opacity(0.82))
                     }
                     .padding(14)
-                    .background(Color.white.opacity(0.07))
+                    .background(Color.white.opacity(0.06))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14)
-                            .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                            .stroke(Color.white.opacity(0.13), lineWidth: 1)
                     )
                     .cornerRadius(14)
 
                     // Native 1-Tap ReplayKit Broadcast Picker (Microphone button disabled!)
                     VStack(spacing: 12) {
-                        Text("Ketuk ikon di bawah untuk mulai siaran")
+                        Text("Ketuk ikon di bawah untuk mulai stream")
                             .font(.subheadline.weight(.semibold))
                             .foregroundColor(.white)
 
@@ -155,28 +160,28 @@ struct ContentView: View {
                                 .frame(width: 64, height: 64)
                         }
 
-                        Text("Mikrofon ReplayKit dinonaktifkan otomatis agar Open Mic di dalam game tetap berjalan normal tanpa bentrok.")
+                        Text("Audio game dikirim lewat jalur TCP terpisah (anti kresek) & mikrofon ReplayKit dimatikan agar Open Mic game tetap lancar.")
                             .font(.caption)
                             .foregroundColor(.white.opacity(0.70))
                             .multilineTextAlignment(.center)
                     }
                     .padding(18)
                     .frame(maxWidth: .infinity)
-                    .background(Color.white.opacity(0.07))
+                    .background(Color.white.opacity(0.06))
                     .overlay(
                         RoundedRectangle(cornerRadius: 16)
-                            .stroke(Color.green.opacity(0.35), lineWidth: 1)
+                            .stroke(Color(red: 0.06, green: 0.72, blue: 0.51).opacity(0.40), lineWidth: 1)
                     )
                     .cornerRadius(16)
 
                     // Quick 3-Step Guide
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Cara Pakai")
+                        Text("Cara Pakai Cepat")
                             .font(.subheadline.bold())
                             .foregroundColor(.white)
-                        Text("1. Di PC, buka iPhone Link → pilih tab 'Broadcast (Mic)' → klik 'Mulai Receiver Broadcast'.")
-                        Text("2. Pastikan PC & iPhone di Wi-Fi/LAN yang sama lalu tap 'Scan PC' (izinkan Akses Jaringan Lokal jika muncul pop-up).")
-                        Text("3. Tap tombol bulat di atas → 'Start Broadcast'. Pasang headset di HP (0 ms) lalu buka game & nyalakan Open Mic.")
+                        Text("1. Di PC, buka AirStream (AirStream.bat) — otomatis standby di port 19360.")
+                        Text("2. Pastikan PC & iPhone di Wi-Fi/LAN yang sama lalu tap 'Scan PC'.")
+                        Text("3. Tap tombol bulat di atas → 'Start Broadcast'. Di OBS tinggal tambah Browser Source http://127.0.0.1:8780/obs atau tekan F11 di AirStream PC.")
                     }
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.78))
@@ -185,9 +190,9 @@ struct ContentView: View {
                     .background(Color.white.opacity(0.05))
                     .cornerRadius(12)
 
-                    Text("Extension ID: \(extensionId)")
+                    Text("v1.1 · Extension: \(extensionId)")
                         .font(.caption2)
-                        .foregroundColor(.white.opacity(0.4))
+                        .foregroundColor(.white.opacity(0.38))
                         .padding(.bottom, 12)
                 }
                 .padding(.horizontal, 18)

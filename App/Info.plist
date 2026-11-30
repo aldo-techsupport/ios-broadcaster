@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>iPhone Link</string>
+	<string>AirStream</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -23,7 +23,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>iPhone Link membutuhkan izin Jaringan Lokal (Wi-Fi/LAN) untuk menemukan dan mengirim layar serta audio game ke PC Anda secara otomatis.</string>
+	<string>AirStream membutuhkan izin Jaringan Lokal (Wi-Fi/LAN) untuk menemukan AirStream PC dan mengirim layar 1080p serta audio game secara otomatis.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_iphonelink._tcp</string>

@@ -51,7 +51,7 @@ jobs:
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Package Unsigned IPA
+      - name: Package & Verify Unsigned IPA
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/iPhoneLinkBroadcaster.app"
@@ -64,17 +64,27 @@ jobs:
             ls -la "$APP_PATH"
             exit 1
           fi
-          rm -rf Payload iPhoneLinkBroadcaster-unsigned.ipa
+          if [ ! -f "$APP_PATH/Assets.car" ]; then
+            echo "ERROR: Assets.car (AppIcon) missing inside .app bundle!"
+            ls -la "$APP_PATH"
+            exit 1
+          fi
+          if plutil -p "$APP_PATH/Info.plist" | grep -q "NSMicrophoneUsageDescription"; then
+            echo "ERROR: NSMicrophoneUsageDescription unexpectedly present!"
+            exit 1
+          fi
+          rm -rf Payload AirStream-unsigned.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -qry iPhoneLinkBroadcaster-unsigned.ipa Payload
-          ls -lh iPhoneLinkBroadcaster-unsigned.ipa
-          echo "Verified embedded extension:"
+          zip -qry AirStream-unsigned.ipa Payload
+          ls -lh AirStream-unsigned.ipa
+          echo "Verified embedded extension & custom icon:"
+          ls -la Payload/iPhoneLinkBroadcaster.app/
           ls -la Payload/iPhoneLinkBroadcaster.app/PlugIns/
 
       - name: Upload Unsigned IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iPhoneLinkBroadcaster-unsigned-ipa
-          path: ${{ steps.locate.outputs.dir }}/iPhoneLinkBroadcaster-unsigned.ipa
+          name: AirStream-unsigned-ipa
+          path: ${{ steps.locate.outputs.dir }}/AirStream-unsigned.ipa
           retention-days: 30

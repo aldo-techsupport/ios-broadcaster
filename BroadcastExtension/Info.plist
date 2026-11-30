@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>iPhone Link</string>
+	<string>AirStream</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -21,7 +21,7 @@
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>iPhone Link Broadcast membutuhkan izin Jaringan Lokal (Wi-Fi/LAN) untuk mengirim video layar dan audio game ke PC Anda tanpa Bluetooth.</string>
+	<string>AirStream Broadcast membutuhkan izin Jaringan Lokal (Wi-Fi/LAN) untuk mengirim video layar 1080p dan audio game ke AirStream PC tanpa Bluetooth.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_iphonelink._tcp</string>
