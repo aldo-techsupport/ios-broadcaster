@@ -50,13 +50,13 @@ final class VideoEncoder {
                 frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue!] as CFDictionary
             }
 
-            VTCompressionSessionEncodeFrameWithOutputHandler(
+            _ = VTCompressionSessionEncodeFrame(
                 sess,
-                pixelBuffer,
-                pts,
-                duration,
-                frameProps,
-                nil
+                imageBuffer: pixelBuffer,
+                presentationTimeStamp: pts,
+                duration: duration,
+                frameProperties: frameProps,
+                infoFlagsOut: nil
             ) { [weak self] status, _, encodedSample in
                 guard status == noErr, let encodedSample = encodedSample, let self = self else { return }
                 self.handleEncodedSample(encodedSample, width: encW, height: encH)
